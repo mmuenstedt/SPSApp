@@ -1,9 +1,6 @@
 package com.example.spstest
 
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,10 +12,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,172 +33,162 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.spstest.ui.theme.SPSTestTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class SetValueActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val index = intent.getIntExtra(parameter_index, -1)
-        var currentValue = intent.getStringExtra(parameter_value)
-        if (currentValue == null) {
-            currentValue = ""
-        }
+        val currentValue = intent.getStringExtra(parameter_value) ?: ""
         setContent {
-            SetValueMask( index, currentValue, this)
+            SPSTestTheme {
+                SetValueMask(
+                    index = index,
+                    currentValue = currentValue,
+                    settingsRepo = SettingsRepository(this),
+                    onResult = { success, message ->
+                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                        finish()
+                    },
+                    onCancel = { finish() }
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SetValueMask(index: Int, currentValue: String, context: ComponentActivity = MainActivity()) {
-    var settings = FileHelper.loadJsonFromFile(context)
-    var settingsArray = settings.getJSONArray("settings")
-    var isErrorValue by remember { mutableStateOf(false) }
-    var value by remember { mutableStateOf(currentValue) }
+fun SetValueMask(
+    index: Int,
+    currentValue: String,
+    settingsRepo: SettingsRepository,
+    onResult: (success: Boolean, message: String) -> Unit,
+    onCancel: () -> Unit
+) {
+    val settings = remember { settingsRepo.loadSettings() }
+    val setting = settings.getOrNull(index)
 
-    var setting: JSONObject = settingsArray.getJSONObject(index)
+    if (setting == null) {
+        onCancel()
+        return
+    }
 
-    var name = setting.getString("name")
-    var type = setting.getString("type")
-    var nr = setting.getString("nr")
-    var dbnr = setting.getString("dbnr")
-    var unit = setting.getString("unit")
-    var factor = setting.getString("factor")
+    // Aktuellen Anzeigewert bereinigen (Einheit entfernen)
+    val rawValue = currentValue.substringBefore(" ").trim()
+        .takeUnless { it == "Keine Verbindung" || it == "Lesefehler" } ?: ""
+
+    var value by remember { mutableStateOf(rawValue) }
+    var isError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colors.background
-    ) {
-        Column(
+
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Wert setzen: ${setting.name}") })
+        }
+    ) { paddingValues ->
+        Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(paddingValues),
+            color = MaterialTheme.colorScheme.background
         ) {
-            OutlinedTextField(
-                value = value,
-                onValueChange = {
-                    value = it
-                    isErrorValue = try {
-                        when (type) {
-                            "Integer" -> it.toInt()
-                            "Double Integer" -> it.toInt()
-                            "Byte" -> it.toInt()
-                            "Real" -> it.toFloat()
-                        }
-                        if (type == "Bit") {
-                            if (it == "0" || it == "1" || it == "true" || it == "false") {
-                                //gültiger Boolean
-                                false
-                            } else {
-                                //Ungültiger Boolean in Eingabefeld
-                                true
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Typ: ${setting.type}  |  DB${setting.dbnr}.${setting.type.first()}${setting.nr}" +
+                            if (setting.type == "Bit") ".${setting.bitNr}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { input ->
+                        value = input
+                        isError = !isValidValue(input, setting.type)
+                    },
+                    isError = isError,
+                    label = { Text("Neuer Wert${if (setting.unit.isNotBlank()) " (${setting.unit})" else ""}") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    supportingText = if (isError) {
+                        { Text(validationHint(setting.type)) }
+                    } else null
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val success = withContext(Dispatchers.IO) {
+                                writeValueToPlc(setting, value, settingsRepo)
                             }
-                        } else {
-                            //Gültiger Wert in Eingabefeld
-                            false
+                            onResult(success, if (success) "Wert erfolgreich gesetzt" else "Wert konnte nicht gesetzt werden")
                         }
-                    } catch (e: NumberFormatException) {
-                        //Ungültige Zahl in Eingabefeld
-                        true
-                    }
-                },
-                isError = isErrorValue,
-                label = { Text(name + "(NR: " + nr + ", DBNR: " + dbnr + ")") },
-                modifier = Modifier.fillMaxWidth(),
-                colors = TextFieldDefaults.outlinedTextFieldColors(
-                    focusedBorderColor = if (isErrorValue) Color.Red else MaterialTheme.colors.primary,
-                    unfocusedBorderColor = if (isErrorValue) Color.Red else MaterialTheme.colors.onSurface.copy(
-                        alpha = ContentAlpha.disabled
+                    },
+                    enabled = !isError && value.isNotBlank(),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.IconSize)
                     )
-                )
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(
-                onClick = {
-                    Log.d("SetValueButton", "Button clicked")
-                    scope.launch {
-                        setValue(context, type, nr, dbnr, factor, value)
-                    }
-                    context.finish()
-                },
-                enabled = !(isErrorValue) && value != "Connection failed",
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize)
-                )
-                Text("Wert setzen")
-            }
-            Button(
-                onClick = {
-                    Log.d("CancelButton", "Button clicked")
-                    context.finish()
-                },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize)
-                )
-                Text("Abbrechen")
+                    Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
+                    Text("Wert setzen")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onCancel,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    colors = ButtonDefaults.outlinedButtonColors()
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.IconSize)
+                    )
+                    Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
+                    Text("Abbrechen")
+                }
             }
         }
     }
 }
 
-suspend fun setValue(
-    context: ComponentActivity,
-    type: String,
-    nr: String,
-    dbnr: String,
-    bitnummer: String,
-    value: String
-) {
-    try{
-        withContext(Dispatchers.IO) {
-            if (SPSManager.sps == null) {
-                SPSManager.sps = Communication()
-            }
-            if (!SPSManager.sps!!.hasConnection()) {
-                SPSManager.sps!!.connect()
-            }
-
-            Log.d("setValue", "Value: $value" + " Type: $type" + " Nr: $nr" + " DBNR: $dbnr" + " Bitnummer: $bitnummer")
-            if (SPSManager.sps!!.setValue(
-                    type,
-                    nr.toInt(),
-                    dbnr.toInt(),
-                    if (type == "Bit") bitnummer.toInt() else 0,
-                    value
-                )
-            ) {
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(context, "Wert erfolgreich gesetzt", Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(
-                        context,
-                        "Wert konnte nicht gesetzt werden",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }catch (e: Exception) {
-        e.printStackTrace()
-        Toast.makeText(context, "Fehler beim Setzen des Wertes", Toast.LENGTH_SHORT).show()
+private fun isValidValue(value: String, type: String): Boolean {
+    if (value.isBlank()) return false
+    return when (type) {
+        "Integer", "Double Integer", "Byte" -> value.toIntOrNull() != null
+        "Real" -> value.toFloatOrNull() != null
+        "Bit" -> value == "0" || value == "1" || value == "true" || value == "false"
+        else -> false
     }
+}
+
+private fun validationHint(type: String): String = when (type) {
+    "Integer", "Double Integer" -> "Ganze Zahl erforderlich"
+    "Byte" -> "Ganze Zahl (0–255) erforderlich"
+    "Real" -> "Dezimalzahl erforderlich"
+    "Bit" -> "Erlaubt: 0, 1, true, false"
+    else -> "Ungültiger Wert"
+}
+
+private fun writeValueToPlc(setting: Setting, value: String, settingsRepo: SettingsRepository): Boolean {
+    val repository = SPSManager.repository ?: return false
+    val config = settingsRepo.loadConnectionConfig()
+    if (!repository.isConnected()) {
+        try { repository.connect(config) } catch (e: Exception) { return false }
+    }
+    return repository.writeValue(setting, value)
 }

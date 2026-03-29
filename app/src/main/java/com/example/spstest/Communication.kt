@@ -57,17 +57,15 @@ class Communication
     private var plcMpiAddress: Byte = 0
 
 
-    fun connect() {
-        val addr: InetAddress = InetAddress.getByName("172.22.15.119")
+    fun connect(host: String = "172.22.15.119", mpiAddress: Byte = 2) {
+        val addr: InetAddress = InetAddress.getByName(host)
         try {
             if (!hasConnection()) {
-                newConnection(addr, 2.toByte())
+                newConnection(addr, mpiAddress)
             }
-        } catch (
-            ioexc: IOException
-        ) {
+        } catch (ioexc: IOException) {
             ioexc.printStackTrace()
-            Log.d("connectSPS", "Connection failed")
+            Log.d("connectSPS", "Connection failed: $host")
         }
     }
 
